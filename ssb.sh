@@ -882,7 +882,7 @@ backup_docker_files() {
         return 0
     fi
 
-    rsync -av --delete "${exclude_args[@]}" "${src}/" "${dest}/"
+    rsync -av --no-o --no-g --delete "${exclude_args[@]}" "${src}/" "${dest}/"
 }
 
 # =============================================================================
@@ -910,13 +910,13 @@ backup_gluster() {
 
     if [[ "${DRY_RUN}" == "true" ]]; then
         log_info "[DRY-RUN] Would create: ${GLUSTER_BACKUP_DIR}"
-        log_info "[DRY-RUN] Would run: rsync -av --delete ${exclude_args[*]+"${exclude_args[*]}"} ${GLUSTER_SRC}/ ${GLUSTER_BACKUP_DIR}/"
+        log_info "[DRY-RUN] Would run: rsync -av --no-o --no-g --delete ${exclude_args[*]+"${exclude_args[*]}"} ${GLUSTER_SRC}/ ${GLUSTER_BACKUP_DIR}/"
         return 0
     fi
 
     mkdir -p "${GLUSTER_BACKUP_DIR}"
 
-    if ! rsync -av --delete \
+    if ! rsync -av --no-o --no-g --delete \
             ${exclude_args[@]+"${exclude_args[@]}"} \
             "${GLUSTER_SRC}/" "${GLUSTER_BACKUP_DIR}/" \
             2>&1 | tee -a "${LOG_FILE}"; then
