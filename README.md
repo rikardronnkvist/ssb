@@ -152,6 +152,18 @@ Loki behavior:
 - rsync file listings are not sent, only SSB's own log lines and rsync errors.
 - A failed push only logs a warning and never affects the backup result.
 
+Every run ends with a summary line in logfmt, at level `INFO` or, on failure, `ERROR`:
+
+```
+SUMMARY status=success duration_s=12 errors=0 warnings=5 databases=5 size_bytes=1288490188
+```
+
+`status` is `success`, `failure` or `skipped`. `databases` is the number of dumps saved. Example query:
+
+```logql
+{job="ssb"} |= "SUMMARY" | logfmt | status="failure"
+```
+
 ---
 
 ## Container Labels
