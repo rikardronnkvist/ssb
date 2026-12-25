@@ -282,9 +282,13 @@ For SQLite backups, set:
 The script runs `sqlite3 <path> .dump` via `docker exec`, then compresses the
 result to `.sql.gz`.
 
-If `sqlite3` is not available inside the container, SSB falls back to copying
-the SQLite file to the host with `docker cp` and runs host `sqlite3` for the
-dump.
+If `sqlite3` is not available inside the container, SSB runs the host `sqlite3`
+against the live database file through its bind mount or volume. Only if the file
+is not on a mount is it copied to the host with `docker cp` first. Such a copy can
+miss recent changes when the database uses WAL mode.
+
+A dump that does not end with `COMMIT;` is treated as failed, because `sqlite3`
+can exit with code 0 even when the database is corrupt.
 
 ---
 

@@ -768,6 +768,29 @@ backup_mongodb() {
 #   <container>/<db-name>.sql.gz
 # =============================================================================
 
+# Print the host path of a file inside a container, if it is on a bind mount or
+# volume. Uses the most specific mount. Returns 1 if there is none.
+get_host_path() {
+    local container="$1"
+    local path="$2"
+    local dest src best_dest="" best_src=""
+    while IFS=$'\t' read -r dest src; do
+        [[ -z "${dest}" || -z "${src}" ]] && continue
+        if [[ "${path}" == "${dest}" || "${path}" == "${dest%/}/"* ]] \
+            && [[ "${#dest}" -gt "${#best_dest}" ]]; then
+            best_dest="${dest}"
+            best_src="${src}"
+        fi
+    done < <(docker inspect \
+        --format '{{range .Mounts}}{{.Destination}}{{"\t"}}{{.Source}}{{"\n"}}{{end}}' \
+        "${container}" 2>/dev/null)
+
+    [[ -z "${best_dest}" ]] && return 1
+    local host_path="${best_src}${path#"${best_dest%/}"}"
+    [[ -f "${host_path}" ]] || return 1
+    printf '%s\n' "${host_path}"
+}
+
 backup_sqlite3() {
     local container="$1"
     local dest_dir="${DB_BACKUP_DIR}/${container}"
@@ -823,16 +846,24 @@ backup_sqlite3() {
         fi
         rm -f "${err_file}"
     else
-        # Fallback path: copy DB file to host and dump with host sqlite3.
-        log_warn "  sqlite3 CLI is not available in container '${container}' — falling back to host sqlite3 via docker cp"
-
         if ! command -v sqlite3 >/dev/null 2>&1; then
             rm -f "${tmp_file}" "${err_file}" "${copied_db}"
             log_error "  sqlite3 CLI not found on host; install sqlite3 on host or in container '${container}'"
             return 0
         fi
 
-        if ! docker cp "${container}:${sqlite_path}" "${copied_db}" 2> "${err_file}"; then
+        # Dump the live file through its mount, so SQLite's own locking and the
+        # WAL file give a consistent result. A plain copy guarantees neither.
+        local source_db
+        if source_db=$(get_host_path "${container}" "${sqlite_path}"); then
+            log_info "  Dumping with host sqlite3: ${source_db}"
+        else
+            log_warn "  '${sqlite_path}' in container '${container}' is not on a mount — copying it with docker cp, recent changes may be missing"
+            source_db="${copied_db}"
+        fi
+
+        if [[ "${source_db}" == "${copied_db}" ]] \
+            && ! docker cp "${container}:${sqlite_path}" "${copied_db}" 2> "${err_file}"; then
             local cp_err
             cp_err=$(tr '\n' ' ' < "${err_file}" | sed 's/[[:space:]]\+/ /g; s/^ //; s/ $//')
             rm -f "${tmp_file}" "${err_file}" "${copied_db}"
@@ -840,14 +871,22 @@ backup_sqlite3() {
             return 0
         fi
 
-        if ! sqlite3 -readonly -cmd '.timeout 5000' "${copied_db}" .dump > "${tmp_file}" 2> "${err_file}"; then
+        if ! sqlite3 -readonly -cmd '.timeout 5000' "${source_db}" .dump > "${tmp_file}" 2> "${err_file}"; then
             local host_err
             host_err=$(tr '\n' ' ' < "${err_file}" | sed 's/[[:space:]]\+/ /g; s/^ //; s/ $//')
             rm -f "${tmp_file}" "${err_file}" "${copied_db}"
-            log_error "  Host sqlite3 dump failed for copied file from '${container}:${sqlite_path}': ${host_err:-sqlite3 dump failed}"
+            log_error "  Host sqlite3 dump failed for '${container}:${sqlite_path}': ${host_err:-sqlite3 dump failed}"
             return 0
         fi
-        rm -f "${err_file}" "${copied_db}"
+        rm -f "${err_file}"
+    fi
+    rm -f "${copied_db}" "${copied_db}-wal" "${copied_db}-shm"
+
+    # sqlite3 can exit 0 on a corrupt database, but then ends the dump with ROLLBACK
+    if [[ "$(tail -n 1 "${tmp_file}")" != "COMMIT;" ]]; then
+        rm -f "${tmp_file}"
+        log_error "  sqlite3 dump of '${sqlite_path}' in container '${container}' is incomplete, the database may be corrupt"
+        return 0
     fi
 
     if gzip -c "${tmp_file}" > "${zip_file}"; then
