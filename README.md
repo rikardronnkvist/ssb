@@ -81,6 +81,7 @@ For `docker_exclude_dirs`, values are merged: the effective list is `default.doc
     "backup_base": "/mnt/nas01backup",
     "retention_days": 5,
     "existing_backup_action": "overwrite",
+    "loki_url": "",
     "healthcheck_url": "",
     "docker_src": "/srv/docker",
     "docker_exclude_dirs": ["service-a/tmp"],
@@ -110,6 +111,7 @@ Available variables in JSON config (`default` and server overrides):
 | `backup_base` | `/mnt/nas01backup` | Root of the NFS backup target |
 | `retention_days` | `5` | Days to keep per-host and GlusterFS dated directories |
 | `existing_backup_action` | `"overwrite"` | `"overwrite"` or `"keep"` when today's backup already exists |
+| `loki_url` | `""` | Base URL of a Grafana Loki instance (e.g. `http://loki:3100`); if empty, nothing is pushed |
 | `healthcheck_url` | `""` | Base URL for healthcheck pings (e.g. `https://hc-ping.com/<uuid>`) |
 | `healthcheck_url_start_keyword` | `""` | Optional keyword sent in request body for start pings; if empty, no start ping is sent |
 | `healthcheck_url_success_keyword` | `""` | Optional keyword sent in request body for success pings; if empty, success pings use base `healthcheck_url` with no body |
@@ -143,6 +145,12 @@ Healthcheck behavior:
 - Start: sends a ping only when `healthcheck_url_start_keyword` is configured.
 - Failure: sends a ping only when `healthcheck_url_failure_keyword` is configured.
 - For keyword-based pings, the script calls `healthcheck_url` and sends the keyword in the request body.
+
+Loki behavior:
+
+- When `loki_url` is set, the log of each run is pushed when the script exits, with labels `job="ssb"`, `host` and `level`.
+- rsync file listings are not sent, only SSB's own log lines and rsync errors.
+- A failed push only logs a warning and never affects the backup result.
 
 ---
 
