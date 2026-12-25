@@ -45,6 +45,7 @@ HOST_BACKUP_DIR=""
 LOCK_FILE=""
 LOG_FILE=""
 LOG_START_LINE=0
+RUN_STATUS="failure"
 DOCKER_BACKUP_DIR=""
 DB_BACKUP_DIR=""
 GLUSTER_BACKUP_DIR=""
@@ -104,8 +105,32 @@ push_loki() {
         || log_warn "Could not push log to Loki (non-fatal)."
 }
 
+# Write one logfmt line that sums up the run, for searching and graphing.
+# Counts are read from the log because stderr warnings are logged in a subshell.
+log_summary() {
+    [[ "${DRY_RUN}" == "true" || ! -f "${LOG_FILE}" ]] && return 0
+
+    local run_log warnings databases dir kb
+    local size_kb=0
+    run_log=$(tail -n "+$((LOG_START_LINE + 1))" "${LOG_FILE}" | grep -aE '^\[[0-9]{4}-')
+    warnings=$(grep -acE '^\[[^]]+\] \[WARN' <<< "${run_log}")
+    databases=$(grep -acE '^\[[^]]+\] \[INFO \]   Saved: ' <<< "${run_log}")
+
+    local -a dirs=("${HOST_BACKUP_DIR}")
+    [[ "${BACKUP_GLUSTER}" == "true" ]] && dirs+=("${GLUSTER_BACKUP_DIR}")
+    for dir in "${dirs[@]}"; do
+        kb=$(du -sk "${dir}" 2>/dev/null | cut -f1)
+        size_kb=$((size_kb + ${kb:-0}))
+    done
+
+    local level="INFO "
+    [[ "${RUN_STATUS}" == "failure" ]] && level="ERROR"
+    _log "${level}" "SUMMARY status=${RUN_STATUS} duration_s=${SECONDS} errors=${ERRORS} warnings=${warnings} databases=${databases} size_bytes=$((size_kb * 1024))"
+}
+
 on_exit() {
     release_lock
+    log_summary
     push_loki
 }
 
@@ -357,6 +382,7 @@ setup_dirs() {
 
     if [[ -d "${HOST_BACKUP_DIR}" ]] && [[ "${EXISTING_BACKUP_ACTION}" == "keep" ]]; then
         log_info "Backup for ${DATE} already exists and EXISTING_BACKUP_ACTION=keep — exiting."
+        RUN_STATUS="skipped"
         release_lock
         exit 0
     fi
@@ -1144,11 +1170,12 @@ main() {
     cleanup_old_backups
 
     if [[ "${ERRORS}" -gt 0 ]]; then
-        log_error "Backup finished with ${ERRORS} error(s) — review ${LOG_FILE}"
+        _log "ERROR" "Backup finished with ${ERRORS} error(s) — review ${LOG_FILE}"
         send_healthcheck "failure"
         exit 1
     fi
 
+    RUN_STATUS="success"
     log_info "Backup completed successfully with no errors."
     send_healthcheck "success"
     exit 0
