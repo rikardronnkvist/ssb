@@ -14,6 +14,7 @@ BACKUP_BASE=""
 RETENTION_DAYS=""
 EXISTING_BACKUP_ACTION=""
 HEALTHCHECK_URL=""
+LOKI_URL=""
 HEALTHCHECK_URL_START_KEYWORD=""
 HEALTHCHECK_URL_SUCCESS_KEYWORD=""
 HEALTHCHECK_URL_FAILURE_KEYWORD=""
@@ -43,6 +44,7 @@ readonly FULL_HOSTNAME
 HOST_BACKUP_DIR=""
 LOCK_FILE=""
 LOG_FILE=""
+LOG_START_LINE=0
 DOCKER_BACKUP_DIR=""
 DB_BACKUP_DIR=""
 GLUSTER_BACKUP_DIR=""
@@ -70,6 +72,42 @@ _log() {
 log_info()  { _log "INFO " "$@"; }
 log_warn()  { _log "WARN " "$@"; }
 log_error() { _log "ERROR" "$@"; ERRORS=$((ERRORS + 1)); }
+
+# Copy stderr from child commands (pg_dump, rsync, docker ...) to the log
+capture_stderr() {
+    [[ "${DRY_RUN}" == "true" ]] && return 0
+    exec 2> >(while IFS= read -r line; do log_warn "stderr: ${line}"; done)
+}
+
+# Push this run's log to Loki. Never affects the backup result.
+# Skips rsync file listings: only SSB's own lines and rsync errors are sent.
+push_loki() {
+    [[ -z "${LOKI_URL}" || "${DRY_RUN}" == "true" || ! -f "${LOG_FILE}" ]] && return 0
+
+    tail -n "+$((LOG_START_LINE + 1))" "${LOG_FILE}" \
+        | grep -aE '^\[[0-9]{4}-|^rsync( error)?:' \
+        | jq -Rn --arg host "${SHORT_HOSTNAME}" --arg now "$(date +%s)" '
+            [inputs] | to_entries
+            | map({
+                level: (if .value | test("^\\[[^]]+\\] \\[ERROR|^rsync") then "error"
+                        elif .value | test("^\\[[^]]+\\] \\[WARN") then "warn"
+                        else "info" end),
+                entry: [$now + ("00000000\(.key)"[-9:]), .value]
+              })
+            | group_by(.level)
+            | {streams: map({
+                stream: {job: "ssb", host: $host, level: .[0].level},
+                values: map(.entry)
+              })}' \
+        | curl -fsS --max-time 10 -H 'Content-Type: application/json' \
+            --data-binary @- "${LOKI_URL%/}/loki/api/v1/push" >/dev/null 2>&1 \
+        || log_warn "Could not push log to Loki (non-fatal)."
+}
+
+on_exit() {
+    release_lock
+    push_loki
+}
 
 # =============================================================================
 # ARGUMENT PARSING
@@ -173,6 +211,9 @@ load_config() {
 
     value=$(jq -r 'if has("healthcheck_url") then .healthcheck_url else empty end' <<< "${server_cfg}")
     [[ -n "${value}" ]] && HEALTHCHECK_URL="${value}"
+
+    value=$(jq -r 'if has("loki_url") then .loki_url else empty end' <<< "${server_cfg}")
+    [[ -n "${value}" ]] && LOKI_URL="${value}"
 
     value=$(jq -r 'if has("healthcheck_url_start_keyword") then .healthcheck_url_start_keyword else empty end' <<< "${server_cfg}")
     [[ -n "${value}" ]] && HEALTHCHECK_URL_START_KEYWORD="${value}"
@@ -1067,6 +1108,8 @@ main() {
             exit 1
         fi
         mkdir -p "${HOST_BACKUP_DIR}" 2>/dev/null || true
+        # Same-day reruns append to the log; only push lines from this run
+        [[ -f "${LOG_FILE}" ]] && LOG_START_LINE=$(wc -l < "${LOG_FILE}")
     fi
 
     log_info "========================================================"
@@ -1083,7 +1126,8 @@ main() {
 
     acquire_lock
     # Always release the lock on exit (normal or abnormal)
-    trap 'release_lock' EXIT
+    trap 'on_exit' EXIT
+    capture_stderr
 
     send_healthcheck "start"
 
