@@ -923,7 +923,13 @@ backup_docker_files() {
         return 0
     fi
 
-    rsync -av --no-o --no-g --delete "${exclude_args[@]}" "${src}/" "${dest}/"
+    local rc=0
+    rsync -av --no-o --no-g --delete "${exclude_args[@]}" "${src}/" "${dest}/" || rc=$?
+    case "${rc}" in
+        0)  log_info "Docker file backup complete." ;;
+        24) log_warn "rsync of Docker files: some source files vanished during transfer (exit code 24)" ;;
+        *)  log_error "rsync of Docker files failed (exit code ${rc})" ;;
+    esac
 }
 
 # =============================================================================
